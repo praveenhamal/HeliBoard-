@@ -1,5 +1,5 @@
-// Cloudflare Worker for SleekType E2E Encrypted Sync
-// Uses native WebCrypto for RS256 Google JWT verification without external dependencies
+// SleekType Cloud Sync Backend (Email + Password + KV Storage)
+// Zero third-party services. Zero email APIs. Fast & completely independent.
 
 const MAX_BLOB_SIZE = 5 * 1024 * 1024; // 5 MB
 
@@ -7,10 +7,9 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
-    // Optional CORS headers if needed for testing, though native app requests don't strictly require CORS
     const corsHeaders = {
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, PUT, DELETE, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Authorization, Content-Type',
     };
 
@@ -18,192 +17,129 @@ export default {
       return new Response(null, { headers: corsHeaders });
     }
 
-    // 1. Verify Authorization Header
-    const authHeader = request.headers.get('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return jsonResponse({ error: 'Missing or malformed Authorization header' }, 401, corsHeaders);
-    }
-
-    const idToken = authHeader.substring(7).trim();
-    let sub = null;
     try {
-      sub = await verifyGoogleIdToken(idToken, env.GOOGLE_CLIENT_ID);
-    } catch (err) {
-      return jsonResponse({ error: 'Invalid Google token: ' + err.message }, 401, corsHeaders);
-    }
-
-    const accountKey = `u:${sub}`;
-
-    // 2. Route Requests
-    try {
-      if (url.pathname === '/sync' && request.method === 'GET') {
-        // Retrieve encrypted sync blob
-        const { value, metadata } = await env.SYNC.getWithMetadata(accountKey, { type: 'arrayBuffer' });
-        if (!value) {
-          return jsonResponse({ error: 'No sync data found' }, 404, corsHeaders);
+      // 1. REGISTER
+      if (url.pathname === '/auth/register' && request.method === 'POST') {
+        const { email, passwordHash } = await request.json();
+        if (!email || !passwordHash) {
+          return jsonResponse({ error: 'Email and password required' }, 400, corsHeaders);
         }
+
+        const normalizedEmail = email.trim().toLowerCase();
+        const existing = await env.SYNC.get(`user:${normalizedEmail}`);
+        if (existing) {
+          return jsonResponse({ error: 'Account already exists. Please log in.' }, 409, corsHeaders);
+        }
+
+        const token = generateToken();
+        const userData = {
+          email: normalizedEmail,
+          passwordHash: passwordHash,
+          token: token,
+          createdAt: Date.now(),
+        };
+
+        await env.SYNC.put(`user:${normalizedEmail}`, JSON.stringify(userData));
+        await env.SYNC.put(`token:${token}`, normalizedEmail);
+
+        return jsonResponse({ success: true, email: normalizedEmail, token: token }, 200, corsHeaders);
+      }
+
+      // 2. LOGIN
+      if (url.pathname === '/auth/login' && request.method === 'POST') {
+        const { email, passwordHash } = await request.json();
+        if (!email || !passwordHash) {
+          return jsonResponse({ error: 'Email and password required' }, 400, corsHeaders);
+        }
+
+        const normalizedEmail = email.trim().toLowerCase();
+        const userJson = await env.SYNC.get(`user:${normalizedEmail}`);
+        if (!userJson) {
+          return jsonResponse({ error: 'No account found with this email' }, 404, corsHeaders);
+        }
+
+        const user = JSON.parse(userJson);
+        if (user.passwordHash !== passwordHash) {
+          return jsonResponse({ error: 'Incorrect password' }, 401, corsHeaders);
+        }
+
+        const token = generateToken();
+        user.token = token;
+        await env.SYNC.put(`user:${normalizedEmail}`, JSON.stringify(user));
+        await env.SYNC.put(`token:${token}`, normalizedEmail);
+
+        return jsonResponse({ success: true, email: normalizedEmail, token: token }, 200, corsHeaders);
+      }
+
+      // Authentication Middleware for Sync Endpoints
+      const authHeader = request.headers.get('Authorization');
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        return jsonResponse({ error: 'Unauthorized: missing token' }, 401, corsHeaders);
+      }
+
+      const token = authHeader.substring(7).trim();
+      const userEmail = await env.SYNC.get(`token:${token}`);
+      if (!userEmail) {
+        return jsonResponse({ error: 'Invalid or expired session. Please log in again.' }, 401, corsHeaders);
+      }
+
+      const backupKey = `backup:${userEmail}`;
+
+      // 3. UPLOAD BACKUP
+      if (url.pathname === '/sync' && request.method === 'PUT') {
+        const body = await request.arrayBuffer();
+        if (body.byteLength === 0) {
+          return jsonResponse({ error: 'Empty backup payload' }, 400, corsHeaders);
+        }
+        if (body.byteLength > MAX_BLOB_SIZE) {
+          return jsonResponse({ error: 'Backup exceeds 5MB size limit' }, 413, corsHeaders);
+        }
+
+        const now = Date.now();
+        const metadata = { updatedAt: now, size: body.byteLength };
+        await env.SYNC.put(backupKey, body, { metadata });
+
+        return jsonResponse({ success: true, updatedAt: now, size: body.byteLength }, 200, corsHeaders);
+      }
+
+      // 4. DOWNLOAD BACKUP
+      if (url.pathname === '/sync' && request.method === 'GET') {
+        const { value, metadata } = await env.SYNC.getWithMetadata(backupKey, { type: 'arrayBuffer' });
+        if (!value) {
+          return jsonResponse({ error: 'No cloud backup found for this account.' }, 404, corsHeaders);
+        }
+
         return new Response(value, {
           headers: {
             ...corsHeaders,
             'Content-Type': 'application/octet-stream',
-            'X-Updated-At': (metadata && metadata.updatedAt) ? metadata.updatedAt.toString() : '0',
+            'X-Updated-At': metadata?.updatedAt ? metadata.updatedAt.toString() : '0',
           },
         });
       }
 
-      if (url.pathname === '/sync/meta' && request.method === 'GET') {
-        // Retrieve metadata (timestamp, size) without downloading the full blob
-        const { metadata } = await env.SYNC.getWithMetadata(accountKey, { type: 'arrayBuffer', cacheTtl: 60 });
-        if (!metadata) {
-          return jsonResponse({ error: 'No sync data found' }, 404, corsHeaders);
-        }
-        return jsonResponse(metadata, 200, corsHeaders);
-      }
-
-      if (url.pathname === '/sync' && request.method === 'PUT') {
-        // Store encrypted blob
-        const contentLength = parseInt(request.headers.get('Content-Length') || '0', 10);
-        if (contentLength > MAX_BLOB_SIZE) {
-          return jsonResponse({ error: 'Payload exceeds 5MB limit' }, 413, corsHeaders);
-        }
-
-        const body = await request.arrayBuffer();
-        if (body.byteLength > MAX_BLOB_SIZE) {
-          return jsonResponse({ error: 'Payload exceeds 5MB limit' }, 413, corsHeaders);
-        }
-        if (body.byteLength === 0) {
-          return jsonResponse({ error: 'Empty payload' }, 400, corsHeaders);
-        }
-
-        const now = Date.now();
-        const metadata = {
-          updatedAt: now,
-          size: body.byteLength,
-        };
-
-        await env.SYNC.put(accountKey, body, { metadata });
-        return jsonResponse({ success: true, updatedAt: now, size: body.byteLength }, 200, corsHeaders);
-      }
-
+      // 5. DELETE BACKUP
       if (url.pathname === '/sync' && request.method === 'DELETE') {
-        // Delete cloud backup
-        await env.SYNC.delete(accountKey);
+        await env.SYNC.delete(backupKey);
         return jsonResponse({ success: true }, 200, corsHeaders);
       }
 
-      return jsonResponse({ error: 'Not found' }, 404, corsHeaders);
-    } catch (e) {
-      return jsonResponse({ error: 'Internal server error: ' + e.message }, 500, corsHeaders);
+      return jsonResponse({ error: 'Endpoint not found' }, 404, corsHeaders);
+    } catch (err) {
+      return jsonResponse({ error: 'Server error: ' + err.message }, 500, corsHeaders);
     }
   },
 };
 
-function jsonResponse(data, status = 200, extraHeaders = {}) {
+function jsonResponse(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: {
-      ...extraHeaders,
-      'Content-Type': 'application/json',
-    },
+    headers: { ...headers, 'Content-Type': 'application/json' },
   });
 }
 
-// Google RS256 JWKS Cache
-let cachedKeys = null;
-let cacheExpiresAt = 0;
-
-async function getGooglePublicKeys() {
-  const now = Date.now();
-  if (cachedKeys && now < cacheExpiresAt) {
-    return cachedKeys;
-  }
-  const res = await fetch('https://www.googleapis.com/oauth2/v3/certs', {
-    cf: { cacheTtl: 3600 },
-  });
-  if (!res.ok) {
-    throw new Error('Failed to fetch Google public keys');
-  }
-  const data = await res.json();
-  cachedKeys = data.keys;
-  cacheExpiresAt = now + 3600 * 1000;
-  return cachedKeys;
-}
-
-async function verifyGoogleIdToken(token, expectedAudience) {
-  const parts = token.split('.');
-  if (parts.length !== 3) {
-    throw new Error('Invalid JWT format');
-  }
-
-  const [headerB64, payloadB64, signatureB64] = parts;
-  const header = JSON.parse(base64UrlDecode(headerB64));
-  const payload = JSON.parse(base64UrlDecode(payloadB64));
-
-  if (header.alg !== 'RS256') {
-    throw new Error(`Unsupported algorithm: ${header.alg}`);
-  }
-
-  // 1. Verify claims
-  const nowSeconds = Math.floor(Date.now() / 1000);
-  if (payload.exp < nowSeconds) {
-    throw new Error('Token expired');
-  }
-
-  const validIssuers = ['accounts.google.com', 'https://accounts.google.com'];
-  if (!validIssuers.includes(payload.iss)) {
-    throw new Error(`Invalid issuer: ${payload.iss}`);
-  }
-
-  if (expectedAudience && payload.aud !== expectedAudience) {
-    throw new Error(`Audience mismatch. Expected: ${expectedAudience}, got: ${payload.aud}`);
-  }
-
-  // 2. Verify signature against Google's JWKS
-  const keys = await getGooglePublicKeys();
-  const jwk = keys.find((k) => k.kid === header.kid);
-  if (!jwk) {
-    throw new Error('Matching key ID not found in Google JWKS');
-  }
-
-  const cryptoKey = await crypto.subtle.importKey(
-    'jwk',
-    jwk,
-    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-    false,
-    ['verify']
-  );
-
-  const encoder = new TextEncoder();
-  const dataToVerify = encoder.encode(`${headerB64}.${payloadB64}`);
-  const signatureBytes = base64UrlToUint8Array(signatureB64);
-
-  const isValid = await crypto.subtle.verify(
-    'RSASSA-PKCS1-v1_5',
-    cryptoKey,
-    signatureBytes,
-    dataToVerify
-  );
-
-  if (!isValid) {
-    throw new Error('Invalid signature');
-  }
-
-  return payload.sub; // Return unique user identifier
-}
-
-function base64UrlDecode(str) {
-  let base64 = str.replace(/-/g, '+').replace(/_/g, '/');
-  while (base64.length % 4) {
-    base64 += '=';
-  }
-  return atob(base64);
-}
-
-function base64UrlToUint8Array(str) {
-  const binary = base64UrlDecode(str);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
+function generateToken() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
 }

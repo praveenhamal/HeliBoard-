@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package helium314.keyboard.settings.screens
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.widget.Toast
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,23 +12,18 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import helium314.keyboard.latin.R
-import helium314.keyboard.latin.sync.SyncCode
 import helium314.keyboard.latin.sync.SyncRepository
 import helium314.keyboard.latin.sync.SyncState
 import helium314.keyboard.settings.SearchSettingsScreen
 import helium314.keyboard.settings.dialogs.ConfirmationDialog
-import helium314.keyboard.settings.dialogs.TextInputDialog
 import helium314.keyboard.settings.preferences.Preference
-import helium314.keyboard.settings.preferences.SwitchPreference
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
@@ -49,13 +40,11 @@ fun SyncSettingsScreen(
     var isLoading by remember { mutableStateOf(false) }
     var loadingMessage by remember { mutableStateOf("") }
 
-    // Dialog state
-    var showClientIdDialog by rememberSaveable { mutableStateOf(false) }
-    var showEndpointDialog by rememberSaveable { mutableStateOf(false) }
-    var showEnterCodeDialog by rememberSaveable { mutableStateOf(false) }
-    var showResetCodeConfirm by rememberSaveable { mutableStateOf(false) }
-    var showDeleteCloudConfirm by rememberSaveable { mutableStateOf(false) }
-    var showOverwriteWarning by rememberSaveable { mutableStateOf(false) }
+    var isRegisterMode by rememberSaveable { mutableStateOf(false) }
+    var emailInput by rememberSaveable { mutableStateOf("") }
+    var passwordInput by rememberSaveable { mutableStateOf("") }
+
+    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
 
     fun refreshState() {
         state = repository.getCurrentState()
@@ -70,155 +59,96 @@ fun SyncSettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 32.dp)
+                .padding(16.dp)
         ) {
-            // Configuration Card
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = stringResource(R.string.sync_setup_category),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = stringResource(R.string.sync_setup_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    OutlinedButton(
-                        onClick = { showClientIdDialog = true },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            if (repository.getServerClientId().isBlank())
-                                stringResource(R.string.sync_set_client_id)
-                            else
-                                "Google Client ID: ...${repository.getServerClientId().takeLast(16)}"
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    OutlinedButton(
-                        onClick = { showEndpointDialog = true },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            if (repository.getWorkerEndpoint().isBlank())
-                                stringResource(R.string.sync_set_worker_url)
-                            else
-                                "Worker: ${repository.getWorkerEndpoint()}"
-                        )
-                    }
-                }
-            }
-
-            // Sync Clipboard Switch
-            var clipboardSync by remember { mutableStateOf(repository.isClipboardSyncEnabled()) }
-            ListItem(
-                headlineContent = { Text(stringResource(R.string.sync_clipboard_title)) },
-                supportingContent = { Text(stringResource(R.string.sync_clipboard_desc)) },
-                trailingContent = {
-                    Switch(
-                        checked = clipboardSync,
-                        onCheckedChange = {
-                            clipboardSync = it
-                            repository.setClipboardSyncEnabled(it)
-                        }
-                    )
-                }
-            )
-
-            Divider(modifier = Modifier.padding(vertical = 8.dp))
-
-            // State specific section
             when (val s = state) {
                 is SyncState.SignedOut -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                     ) {
-                        Text(
-                            text = stringResource(R.string.sync_signed_out_desc),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Column(modifier = Modifier.padding(20.dp)) {
+                            Text(
+                                text = if (isRegisterMode) "Create SleekType Account" else "Log In to SleekType Sync",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "End-to-end encrypted backup of your clipboard history and settings.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
 
-                        Button(
-                            onClick = {
-                                val clientId = repository.getServerClientId()
-                                if (clientId.isBlank()) {
-                                    showClientIdDialog = true
-                                    return@Button
-                                }
-                                isLoading = true
-                                loadingMessage = "Signing in with Google..."
-                                scope.launch {
-                                    val res = repository.signIn(clientId)
-                                    isLoading = false
-                                    res.onSuccess {
-                                        refreshState()
-                                    }.onFailure {
-                                        Toast.makeText(context, "Sign in failed: ${it.localizedMessage}", Toast.LENGTH_LONG).show()
-                                    }
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(0.85f)
-                        ) {
-                            Text(stringResource(R.string.sync_sign_in_google))
-                        }
-                    }
-                }
+                            Spacer(modifier = Modifier.height(18.dp))
 
-                is SyncState.NeedCode -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(20.dp)
-                    ) {
-                        Text(
-                            text = "Signed in as: ${s.email}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = stringResource(R.string.sync_need_code_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
+                            OutlinedTextField(
+                                value = emailInput,
+                                onValueChange = { emailInput = it },
+                                label = { Text("Email address") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                modifier = Modifier.fillMaxWidth()
+                            )
 
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            OutlinedTextField(
+                                value = passwordInput,
+                                onValueChange = { passwordInput = it },
+                                label = { Text("Password") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Spacer(modifier = Modifier.height(20.dp))
+
                             Button(
                                 onClick = {
-                                    repository.generateAndSaveCode()
-                                    refreshState()
-                                    Toast.makeText(context, "New sync code generated!", Toast.LENGTH_SHORT).show()
+                                    val email = emailInput.trim()
+                                    val password = passwordInput
+                                    if (email.isBlank() || !email.contains("@")) {
+                                        Toast.makeText(context, "Please enter a valid email address", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+                                    if (password.length < 6) {
+                                        Toast.makeText(context, "Password must be at least 6 characters", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+
+                                    isLoading = true
+                                    loadingMessage = if (isRegisterMode) "Creating account..." else "Logging in..."
+                                    scope.launch {
+                                        val res = if (isRegisterMode) {
+                                            repository.register(email, password)
+                                        } else {
+                                            repository.login(email, password)
+                                        }
+                                        isLoading = false
+                                        res.onSuccess {
+                                            refreshState()
+                                            Toast.makeText(context, if (isRegisterMode) "Account created!" else "Logged in!", Toast.LENGTH_SHORT).show()
+                                        }.onFailure {
+                                            Toast.makeText(context, it.message ?: "Authentication failed", Toast.LENGTH_LONG).show()
+                                        }
+                                    }
                                 },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(stringResource(R.string.sync_generate_code))
+                                Text(if (isRegisterMode) "Create Account" else "Log In")
                             }
 
-                            OutlinedButton(
-                                onClick = { showEnterCodeDialog = true },
-                                modifier = Modifier.weight(1f)
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            TextButton(
+                                onClick = { isRegisterMode = !isRegisterMode },
+                                modifier = Modifier.align(Alignment.CenterHorizontally)
                             ) {
-                                Text(stringResource(R.string.sync_enter_code))
+                                Text(if (isRegisterMode) "Already have an account? Log In" else "Don't have an account? Create one")
                             }
                         }
                     }
@@ -226,49 +156,24 @@ fun SyncSettingsScreen(
 
                 is SyncState.Ready -> {
                     Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f))
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f))
                     ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
+                        Column(modifier = Modifier.padding(20.dp)) {
                             Text(
-                                text = "Account: ${s.email}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            Text(
-                                text = stringResource(R.string.sync_code_label),
+                                text = "Account",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Text(
+                                text = s.email,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = SyncCode.formatForDisplay(s.code),
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 2.sp,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                TextButton(
-                                    onClick = {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        cm.setPrimaryClip(ClipData.newPlainText("SleekType Sync Code", SyncCode.formatForDisplay(s.code)))
-                                        Toast.makeText(context, "Code copied to clipboard", Toast.LENGTH_SHORT).show()
-                                    }
-                                ) {
-                                    Text(stringResource(R.string.sync_copy_code))
-                                }
-                            }
+                            Spacer(modifier = Modifier.height(8.dp))
 
                             if (s.lastSyncedAt > 0) {
                                 val dateStr = SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.getDefault()).format(Date(s.lastSyncedAt))
@@ -277,29 +182,48 @@ fun SyncSettingsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            } else {
+                                Text(
+                                    text = "Never backed up yet",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
 
-                    // Action buttons: Sync To & Sync From
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    var clipboardSync by remember { mutableStateOf(repository.isClipboardSyncEnabled()) }
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.sync_clipboard_title)) },
+                        supportingContent = { Text(stringResource(R.string.sync_clipboard_desc)) },
+                        trailingContent = {
+                            Switch(
+                                checked = clipboardSync,
+                                onCheckedChange = {
+                                    clipboardSync = it
+                                    repository.setClipboardSyncEnabled(it)
+                                }
+                            )
+                        }
+                    )
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(
                             onClick = {
                                 isLoading = true
-                                loadingMessage = "Uploading encrypted backup..."
+                                loadingMessage = "Backing up to cloud..."
                                 scope.launch {
                                     val res = repository.syncTo()
                                     isLoading = false
                                     res.onSuccess {
                                         refreshState()
-                                        Toast.makeText(context, "Successfully backed up to cloud!", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, "Cloud backup completed!", Toast.LENGTH_SHORT).show()
                                     }.onFailure {
-                                        Toast.makeText(context, "Upload failed: ${it.localizedMessage}", Toast.LENGTH_LONG).show()
+                                        Toast.makeText(context, "Backup failed: ${it.message}", Toast.LENGTH_LONG).show()
                                     }
                                 }
                             },
@@ -311,15 +235,15 @@ fun SyncSettingsScreen(
                         Button(
                             onClick = {
                                 isLoading = true
-                                loadingMessage = "Downloading and restoring..."
+                                loadingMessage = "Restoring from cloud..."
                                 scope.launch {
                                     val res = repository.syncFrom()
                                     isLoading = false
                                     res.onSuccess {
                                         refreshState()
-                                        Toast.makeText(context, "Restored ${it.clipboard.size} clips & settings!", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, context.getString(R.string.backup_restored), Toast.LENGTH_LONG).show()
                                     }.onFailure {
-                                        Toast.makeText(context, "Restore failed: ${it.localizedMessage}", Toast.LENGTH_LONG).show()
+                                        Toast.makeText(context, "Restore failed: ${it.message}", Toast.LENGTH_LONG).show()
                                     }
                                 }
                             },
@@ -329,32 +253,25 @@ fun SyncSettingsScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(24.dp))
 
                     Preference(
-                        name = stringResource(R.string.sync_reset_code),
-                        onClick = { showResetCodeConfirm = true }
-                    )
-                    Preference(
                         name = stringResource(R.string.sync_delete_cloud_data),
-                        onClick = { showDeleteCloudConfirm = true }
+                        onClick = { showDeleteConfirm = true }
                     )
+
                     Preference(
                         name = stringResource(R.string.sync_sign_out),
                         onClick = {
-                            scope.launch {
-                                repository.signOut()
-                                refreshState()
-                            }
+                            repository.signOut()
+                            refreshState()
                         }
                     )
                 }
-
-                else -> {}
             }
 
             if (isLoading) {
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(24.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
@@ -368,69 +285,14 @@ fun SyncSettingsScreen(
         }
     }
 
-    // Dialogs
-    if (showClientIdDialog) {
-        TextInputDialog(
-            onDismissRequest = { showClientIdDialog = false },
-            title = { Text(stringResource(R.string.sync_set_client_id)) },
-            initialText = repository.getServerClientId(),
-            onConfirmed = {
-                repository.setServerClientId(it)
-                showClientIdDialog = false
-            }
-        )
-    }
-
-    if (showEndpointDialog) {
-        TextInputDialog(
-            onDismissRequest = { showEndpointDialog = false },
-            title = { Text(stringResource(R.string.sync_set_worker_url)) },
-            initialText = repository.getWorkerEndpoint(),
-            onConfirmed = {
-                repository.setWorkerEndpoint(it)
-                showEndpointDialog = false
-            }
-        )
-    }
-
-    if (showEnterCodeDialog) {
-        TextInputDialog(
-            onDismissRequest = { showEnterCodeDialog = false },
-            title = { Text(stringResource(R.string.sync_enter_code)) },
-            initialText = "",
-            onConfirmed = {
-                if (it.isNotBlank()) {
-                    repository.savePairingCode(it)
-                    refreshState()
-                }
-                showEnterCodeDialog = false
-            }
-        )
-    }
-
-    if (showResetCodeConfirm) {
+    if (showDeleteConfirm) {
         ConfirmationDialog(
-            onDismissRequest = { showResetCodeConfirm = false },
-            title = { Text(stringResource(R.string.sync_reset_code)) },
-            content = { Text(stringResource(R.string.sync_reset_code_warning)) },
-            confirmButtonText = stringResource(R.string.sync_reset),
-            onConfirmed = {
-                repository.generateAndSaveCode()
-                refreshState()
-                showResetCodeConfirm = false
-                Toast.makeText(context, "New code generated. Re-sync to cloud now.", Toast.LENGTH_LONG).show()
-            }
-        )
-    }
-
-    if (showDeleteCloudConfirm) {
-        ConfirmationDialog(
-            onDismissRequest = { showDeleteCloudConfirm = false },
+            onDismissRequest = { showDeleteConfirm = false },
             title = { Text(stringResource(R.string.sync_delete_cloud_data)) },
             content = { Text(stringResource(R.string.sync_delete_cloud_warning)) },
             confirmButtonText = stringResource(R.string.delete),
             onConfirmed = {
-                showDeleteCloudConfirm = false
+                showDeleteConfirm = false
                 isLoading = true
                 loadingMessage = "Deleting cloud data..."
                 scope.launch {
@@ -439,7 +301,7 @@ fun SyncSettingsScreen(
                     res.onSuccess {
                         Toast.makeText(context, "Cloud backup deleted", Toast.LENGTH_SHORT).show()
                     }.onFailure {
-                        Toast.makeText(context, "Failed: ${it.localizedMessage}", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Failed: ${it.message}", Toast.LENGTH_SHORT).show()
                     }
                 }
             }

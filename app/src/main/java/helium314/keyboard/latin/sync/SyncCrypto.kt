@@ -31,7 +31,7 @@ object SyncCrypto {
      * [N bytes ciphertext + 16 bytes GCM tag]
      */
     fun encrypt(rawCode: String, plaintext: ByteArray): ByteArray {
-        val code = SyncCode.normalizeCode(rawCode)
+        val code = rawCode.trim()
         val salt = ByteArray(SALT_LENGTH).apply { secureRandom.nextBytes(this) }
         val iv = ByteArray(IV_LENGTH).apply { secureRandom.nextBytes(this) }
 
@@ -42,7 +42,6 @@ object SyncCrypto {
         cipher.updateAAD(byteArrayOf(VERSION))
 
         val ciphertext = cipher.doFinal(plaintext)
-
         val output = ByteBuffer.allocate(1 + SALT_LENGTH + IV_LENGTH + ciphertext.size)
         output.put(VERSION)
         output.put(salt)
@@ -52,8 +51,8 @@ object SyncCrypto {
     }
 
     /**
-     * Decrypts encrypted blob using syncCode.
-     * Throws AEADBadTagException if the syncCode is wrong or data was tampered with.
+     * Decrypts encrypted blob using syncCode or password key.
+     * Throws AEADBadTagException if the key is wrong or data was tampered with.
      */
     @Throws(AEADBadTagException::class, IllegalArgumentException::class)
     fun decrypt(rawCode: String, blob: ByteArray): ByteArray {
@@ -76,7 +75,7 @@ object SyncCrypto {
         val ciphertext = ByteArray(buffer.remaining())
         buffer.get(ciphertext)
 
-        val code = SyncCode.normalizeCode(rawCode)
+        val code = rawCode.trim()
         val key = deriveKey(code, salt)
 
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
