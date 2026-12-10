@@ -18,7 +18,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.clickable
 import helium314.keyboard.latin.R
+import helium314.keyboard.latin.sync.CloudBackupInfo
 import helium314.keyboard.latin.sync.SyncRepository
 import helium314.keyboard.latin.sync.SyncState
 import helium314.keyboard.settings.SearchSettingsScreen
@@ -45,6 +47,7 @@ fun SyncSettingsScreen(
     var passwordInput by rememberSaveable { mutableStateOf("") }
 
     var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
+    var availableBackups by remember { mutableStateOf<List<CloudBackupInfo>?>(null) }
 
     fun refreshState() {
         state = repository.getCurrentState()
@@ -235,15 +238,18 @@ fun SyncSettingsScreen(
                         Button(
                             onClick = {
                                 isLoading = true
-                                loadingMessage = "Restoring from cloud..."
+                                loadingMessage = "Checking cloud backups..."
                                 scope.launch {
-                                    val res = repository.syncFrom()
+                                    val listRes = repository.listCloudBackups()
                                     isLoading = false
-                                    res.onSuccess {
-                                        refreshState()
-                                        Toast.makeText(context, context.getString(R.string.backup_restored), Toast.LENGTH_LONG).show()
+                                    listRes.onSuccess { list ->
+                                        if (list.isEmpty()) {
+                                            Toast.makeText(context, "No cloud backup found for this account.", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            availableBackups = list
+                                        }
                                     }.onFailure {
-                                        Toast.makeText(context, "Restore failed: ${it.message}", Toast.LENGTH_LONG).show()
+                                        Toast.makeText(context, "Failed to load backups: ${it.message}", Toast.LENGTH_LONG).show()
                                     }
                                 }
                             },
@@ -252,6 +258,13 @@ fun SyncSettingsScreen(
                             Text(stringResource(R.string.sync_from_cloud))
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Up to 5 timestamped backups are kept in the cloud. Creating a 6th overwrites the oldest.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
 
                     Spacer(modifier = Modifier.height(24.dp))
 
@@ -283,6 +296,65 @@ fun SyncSettingsScreen(
                 }
             }
         }
+    }
+
+    if (availableBackups != null) {
+        val backups = availableBackups!!
+        val dateFormat = remember { SimpleDateFormat("MMM dd, yyyy HH:mm:ss", Locale.getDefault()) }
+        AlertDialog(
+            onDismissRequest = { availableBackups = null },
+            title = { Text("Choose backup to restore") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    backups.forEachIndexed { index, backup ->
+                        val dateText = if (backup.createdAt > 0) dateFormat.format(Date(backup.createdAt)) else "Unknown time"
+                        val sizeKb = (backup.size / 1024.0).coerceAtLeast(1.0).toInt()
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    availableBackups = null
+                                    isLoading = true
+                                    loadingMessage = "Restoring from cloud..."
+                                    scope.launch {
+                                        val res = repository.syncFrom(backup.id)
+                                        isLoading = false
+                                        res.onSuccess {
+                                            refreshState()
+                                            Toast.makeText(context, context.getString(R.string.backup_restored), Toast.LENGTH_LONG).show()
+                                        }.onFailure {
+                                            Toast.makeText(context, "Restore failed: ${it.message}", Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                            )
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = if (index == 0) "$dateText (Latest)" else dateText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (index == 0) FontWeight.Bold else FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Size: ~$sizeKb KB",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { availableBackups = null }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            }
+        )
     }
 
     if (showDeleteConfirm) {

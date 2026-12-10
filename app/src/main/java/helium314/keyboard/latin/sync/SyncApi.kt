@@ -21,6 +21,20 @@ data class AuthResponse(
     val error: String? = null
 )
 
+@Serializable
+data class CloudBackupInfo(
+    val id: String,
+    val createdAt: Long,
+    val size: Long = 0
+)
+
+@Serializable
+data class BackupListResponse(
+    val success: Boolean = false,
+    val backups: List<CloudBackupInfo> = emptyList(),
+    val error: String? = null
+)
+
 object SyncApi {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -97,9 +111,34 @@ object SyncApi {
         }
     }
 
-    fun getBlob(endpoint: String, token: String): Result<ByteArray> {
+    fun listBackups(endpoint: String, token: String): Result<List<CloudBackupInfo>> {
         return runCatching {
-            val url = URL(normalizeEndpoint(endpoint) + "/sync")
+            val url = URL(normalizeEndpoint(endpoint) + "/sync/list")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                setRequestProperty("Authorization", "Bearer $token")
+                connectTimeout = 15_000
+                readTimeout = 15_000
+            }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val respText = stream?.bufferedReader()?.use { it.readText() }?.trim() ?: ""
+
+            if (code !in 200..299) {
+                val errResp = runCatching { json.decodeFromString<BackupListResponse>(respText) }.getOrNull()
+                throw IllegalStateException(errResp?.error ?: "Failed to list backups (HTTP $code)")
+            }
+
+            val parsed = json.decodeFromString<BackupListResponse>(respText)
+            parsed.backups
+        }
+    }
+
+    fun getBlob(endpoint: String, token: String, backupId: String? = null): Result<ByteArray> {
+        return runCatching {
+            val query = if (!backupId.isNullOrBlank()) "?id=$backupId" else ""
+            val url = URL(normalizeEndpoint(endpoint) + "/sync$query")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 setRequestProperty("Authorization", "Bearer $token")
@@ -120,9 +159,10 @@ object SyncApi {
         }
     }
 
-    fun deleteBlob(endpoint: String, token: String): Result<Unit> {
+    fun deleteBlob(endpoint: String, token: String, backupId: String? = null): Result<Unit> {
         return runCatching {
-            val url = URL(normalizeEndpoint(endpoint) + "/sync")
+            val query = if (!backupId.isNullOrBlank()) "?id=$backupId" else ""
+            val url = URL(normalizeEndpoint(endpoint) + "/sync$query")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "DELETE"
                 setRequestProperty("Authorization", "Bearer $token")

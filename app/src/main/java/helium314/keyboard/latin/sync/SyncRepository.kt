@@ -106,11 +106,16 @@ class SyncRepository(private val context: Context) {
         }
     }
 
-    suspend fun syncFrom(): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun listCloudBackups(): Result<List<CloudBackupInfo>> = withContext(Dispatchers.IO) {
+        val token = getAuthToken() ?: return@withContext Result.failure(IllegalStateException("Not logged in."))
+        SyncApi.listBackups(getWorkerEndpoint(), token)
+    }
+
+    suspend fun syncFrom(backupId: String? = null): Result<Unit> = withContext(Dispatchers.IO) {
         val token = getAuthToken() ?: return@withContext Result.failure(IllegalStateException("Not logged in."))
         val pwdHash = prefs.getString(PREF_SYNC_PASSWORD_HASH, "") ?: ""
 
-        val blobResult = SyncApi.getBlob(getWorkerEndpoint(), token)
+        val blobResult = SyncApi.getBlob(getWorkerEndpoint(), token, backupId)
         val blob = blobResult.getOrElse { return@withContext Result.failure(it) }
 
         val decryptedBytes = try {
@@ -133,8 +138,8 @@ class SyncRepository(private val context: Context) {
         }
     }
 
-    suspend fun deleteCloudBackup(): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun deleteCloudBackup(backupId: String? = null): Result<Unit> = withContext(Dispatchers.IO) {
         val token = getAuthToken() ?: return@withContext Result.failure(IllegalStateException("Not logged in."))
-        SyncApi.deleteBlob(getWorkerEndpoint(), token)
+        SyncApi.deleteBlob(getWorkerEndpoint(), token, backupId)
     }
 }

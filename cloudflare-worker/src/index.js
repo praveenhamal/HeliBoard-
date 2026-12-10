@@ -1,7 +1,8 @@
 // SleekType Cloud Sync Backend (Email + Password + KV Storage)
-// Zero third-party services. Zero email APIs. Fast & completely independent.
+// Supports up to 5 timestamped backups per account (oldest overwritten after 5).
 
 const MAX_BLOB_SIZE = 5 * 1024 * 1024; // 5 MB
+const MAX_BACKUPS_PER_USER = 5;
 
 export default {
   async fetch(request, env, ctx) {
@@ -83,9 +84,16 @@ export default {
         return jsonResponse({ error: 'Invalid or expired session. Please log in again.' }, 401, corsHeaders);
       }
 
-      const backupKey = `backup:${userEmail}`;
+      const legacyBackupKey = `backup:${userEmail}`;
+      const listKey = `backups:${userEmail}`;
 
-      // 3. UPLOAD BACKUP
+      // 3. LIST BACKUPS (up to 5 timestamps)
+      if (url.pathname === '/sync/list' && request.method === 'GET') {
+        const list = await getBackupList(env, listKey, legacyBackupKey);
+        return jsonResponse({ success: true, backups: list }, 200, corsHeaders);
+      }
+
+      // 4. UPLOAD BACKUP (rolling 5-slot history)
       if (url.pathname === '/sync' && request.method === 'PUT') {
         const body = await request.arrayBuffer();
         if (body.byteLength === 0) {
@@ -96,17 +104,50 @@ export default {
         }
 
         const now = Date.now();
+        const id = `${now}`;
         const metadata = { updatedAt: now, size: body.byteLength };
-        await env.SYNC.put(backupKey, body, { metadata });
+        await env.SYNC.put(`backup:${userEmail}:${id}`, body, { metadata });
 
-        return jsonResponse({ success: true, updatedAt: now, size: body.byteLength }, 200, corsHeaders);
+        // Load existing list (migrating legacy single backup if present)
+        let list = await getBackupList(env, listKey, legacyBackupKey);
+        list.unshift({ id, createdAt: now, size: body.byteLength });
+        list.sort((a, b) => b.createdAt - a.createdAt);
+
+        // Enforce max 5 backups: delete oldest ones beyond limit
+        while (list.length > MAX_BACKUPS_PER_USER) {
+          const oldest = list.pop();
+          if (oldest) {
+            const keyToDelete = oldest.id === 'legacy' ? legacyBackupKey : `backup:${userEmail}:${oldest.id}`;
+            await env.SYNC.delete(keyToDelete);
+          }
+        }
+
+        await env.SYNC.put(listKey, JSON.stringify(list));
+
+        return jsonResponse({ success: true, id, updatedAt: now, size: body.byteLength, backups: list }, 200, corsHeaders);
       }
 
-      // 4. DOWNLOAD BACKUP
+      // 5. DOWNLOAD BACKUP (by ?id=... or latest)
       if (url.pathname === '/sync' && request.method === 'GET') {
-        const { value, metadata } = await env.SYNC.getWithMetadata(backupKey, { type: 'arrayBuffer' });
-        if (!value) {
+        const requestedId = url.searchParams.get('id');
+        let targetKey = null;
+
+        if (requestedId) {
+          targetKey = requestedId === 'legacy' ? legacyBackupKey : `backup:${userEmail}:${requestedId}`;
+        } else {
+          const list = await getBackupList(env, listKey, legacyBackupKey);
+          if (list.length > 0) {
+            targetKey = list[0].id === 'legacy' ? legacyBackupKey : `backup:${userEmail}:${list[0].id}`;
+          }
+        }
+
+        if (!targetKey) {
           return jsonResponse({ error: 'No cloud backup found for this account.' }, 404, corsHeaders);
+        }
+
+        const { value, metadata } = await env.SYNC.getWithMetadata(targetKey, { type: 'arrayBuffer' });
+        if (!value) {
+          return jsonResponse({ error: 'No cloud backup found for this timestamp.' }, 404, corsHeaders);
         }
 
         return new Response(value, {
@@ -118,9 +159,24 @@ export default {
         });
       }
 
-      // 5. DELETE BACKUP
+      // 6. DELETE BACKUP (by ?id=... or all)
       if (url.pathname === '/sync' && request.method === 'DELETE') {
-        await env.SYNC.delete(backupKey);
+        const requestedId = url.searchParams.get('id');
+        if (requestedId) {
+          const keyToDelete = requestedId === 'legacy' ? legacyBackupKey : `backup:${userEmail}:${requestedId}`;
+          await env.SYNC.delete(keyToDelete);
+          let list = await getBackupList(env, listKey, legacyBackupKey);
+          list = list.filter((b) => b.id !== requestedId);
+          await env.SYNC.put(listKey, JSON.stringify(list));
+        } else {
+          const list = await getBackupList(env, listKey, legacyBackupKey);
+          for (const item of list) {
+            const keyToDelete = item.id === 'legacy' ? legacyBackupKey : `backup:${userEmail}:${item.id}`;
+            await env.SYNC.delete(keyToDelete);
+          }
+          await env.SYNC.delete(listKey);
+          await env.SYNC.delete(legacyBackupKey);
+        }
         return jsonResponse({ success: true }, 200, corsHeaders);
       }
 
@@ -130,6 +186,29 @@ export default {
     }
   },
 };
+
+async function getBackupList(env, listKey, legacyBackupKey) {
+  const rawList = await env.SYNC.get(listKey);
+  if (rawList) {
+    try {
+      const parsed = JSON.parse(rawList);
+      if (Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch (_) {}
+  }
+
+  // Fallback for existing single-slot backup before multi-backup upgrade
+  const legacy = await env.SYNC.getWithMetadata(legacyBackupKey, { type: 'arrayBuffer' });
+  if (legacy && legacy.value) {
+    return [{
+      id: 'legacy',
+      createdAt: legacy.metadata?.updatedAt || 0,
+      size: legacy.metadata?.size || legacy.value.byteLength,
+    }];
+  }
+  return [];
+}
 
 function jsonResponse(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
