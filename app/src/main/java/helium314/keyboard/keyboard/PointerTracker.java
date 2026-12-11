@@ -1523,6 +1523,7 @@ public final class PointerTracker implements PointerTrackerQueue.Element,
 
     private void onCancelEventInternal() {
         stopEdgeScroll();
+        stopVerticalEdgeScroll();
         if (sDrawingProxy != null) {
             sDrawingProxy.setCursorMovementDimmed(false);
         }

@@ -1157,6 +1157,17 @@ public final class RichInputConnection implements PrivateCommandPerformer {
     }
 
     /**
+     * Makes sure the cached cursor position is usable before it is used to compute an absolute
+     * position (e.g. for swipe cursor movement). If the cache was invalidated (a text reload
+     * failed), ask the editor for the real position.
+     * @return true if the cursor position is known afterwards
+     */
+    public boolean ensureCursorPositionKnown() {
+        if (INVALID_CURSOR_POSITION == mExpectedSelStart) reloadCursorPosition();
+        return INVALID_CURSOR_POSITION != mExpectedSelStart;
+    }
+
+    /**
      * Requests the editor to call back {@link InputMethodManager#updateCursorAnchorInfo}.
      * @param enableMonitor {@code true} to request the editor to call back the method whenever the
      * cursor/anchor position is changed.

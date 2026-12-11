@@ -254,6 +254,8 @@ class KeyboardActionListenerImpl(private val latinIME: LatinIME, private val inp
 
     override fun onMoveDeletePointer(steps: Int) {
         inputLogic.finishInput()
+        // never compute an absolute position from an invalid (-1) cached cursor
+        if (!connection.ensureCursorPositionKnown()) return
         val end = connection.expectedSelectionEnd
         val actualSteps = actualSteps(steps)
         val start = connection.expectedSelectionStart + actualSteps
@@ -451,6 +453,17 @@ class KeyboardActionListenerImpl(private val latinIME: LatinIME, private val inp
             val selStart = min(selectionAnchor, selectionCursor)
             val selEnd = max(selectionAnchor, selectionCursor)
             connection.setSelection(selStart, selEnd)
+            return true
+        }
+
+        // If the cached cursor is invalid (-1), "expectedSelectionStart + moveSteps" below would send
+        // the cursor to the very start of the text. Resync from the editor, or fall back to arrow keys.
+        if (!connection.ensureCursorPositionKnown()) {
+            repeat(abs(steps)) {
+                val code = if ((steps < 0) != rtl) KeyCode.ARROW_LEFT else KeyCode.ARROW_RIGHT
+                onCodeInput(code, Constants.NOT_A_COORDINATE, Constants.NOT_A_COORDINATE, false)
+            }
+            cursorMovedInSpaceSwipe = true
             return true
         }
 
